@@ -1,0 +1,49 @@
+namespace dev
+
+@derive(Copy)
+priv struct Scored {
+    idx: u64,
+    score: i64,
+}
+
+priv fn fuzzy_score(query: str, target: str) -> Option<i64> {
+    let m = fuzzy.Matcher.new(.Insensitive)
+    m.score_only(query, target)
+}
+
+priv fn score_project(mut m: fuzzy.Matcher, query: str, p: Project) -> Option<i64> {
+    match (m.score_only(query, p.name), m.score_only(query, p.path)) {
+        (.Some(a), .Some(b)) => .Some(if a >= b { a } else { b }),
+        (.Some(a), .None) => .Some(a),
+        (.None, .Some(b)) => .Some(b),
+        (.None, .None) => .None,
+    }
+}
+
+priv fn compare_scored(a: Scored, b: Scored) -> std.Ordering {
+    if a.score > b.score {
+        .Less
+    } else if a.score < b.score {
+        .Greater
+    } else {
+        a.idx.cmp(b.idx)
+    }
+}
+
+pub fn filter(projects: [Project], query: str) -> Vec<Project> {
+    if query.is_empty() {
+        return [p.clone() for p in projects]
+    }
+
+    let m = fuzzy.Matcher.new(.Insensitive)
+    let matches: Vec<Scored> = Vec.with_capacity(projects.len() / 4 + 1)
+
+    for i in 0..projects.len() {
+        if score_project(mut m, query, projects[i]) is .Some(score) {
+            matches.push(Scored { idx: i, score })
+        }
+    }
+
+    matches.sort_by { a, b => compare_scored(a, b) }
+    [projects[item.idx].clone() for item in matches]
+}

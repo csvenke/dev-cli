@@ -1,0 +1,56 @@
+namespace dev
+
+@derive(Copy, Eq)
+pub struct Options {
+    pub print_path: bool = false,
+    pub no_update_title: bool = false,
+}
+
+@derive(Eq, Show)
+pub struct Icons {
+    pub dir: str = "",
+    pub term: str = "",
+}
+
+@derive(Eq, Show)
+pub enum Error {
+    Io { detail: str },
+    NoProjects,
+    Cancelled,
+    Term { err: TermError },
+}
+
+pub service Picker {
+    fn pick(projects: [Project], icons: Icons) -> Option<Project> fails { Error }
+}
+
+pub fn run(roots: [str], options: Options, icons: Icons) -> str needs {
+    Discovery,
+    Picker,
+    Terminal,
+} fails { Error } {
+    let found = Discovery.discover(roots)?
+    if found.is_empty() {
+        fail .NoProjects
+    }
+
+    let .Some(selected) = Picker.pick(found.view_of(), icons)? else {
+        fail .Cancelled
+    }
+
+    // Child processes receive `selected.path` explicitly (--cwd / -c / in_dir),
+    // avoiding process-wide chdir and Go's relative-path double-join edge case.
+    if options.print_path {
+        return selected.path
+    }
+
+    if !options.no_update_title {
+        Terminal.rename_tab("${icons.term} ${selected.name}")
+    }
+
+    try { Terminal.open_editor(selected.path)? } catch {
+        err => fail .Term { err },
+    }
+
+    ""
+}

@@ -1,0 +1,149 @@
+namespace dev
+
+priv fn sample_projects() -> Vec<Project> {
+    [
+        Project { name: "dev-cli", path: "/repos/dev-cli" },
+        Project { name: "frontend", path: "/repos/frontend" },
+        Project { name: "øl-project", path: "/repos/øl-project" },
+    ]
+}
+
+priv fn key_press(code: u32, mods: u8) -> terminal.Event {
+    terminal.Event.Key { code, mods, kind: terminal.KEY_PRESS }
+}
+
+test "decode_key maps terminal events to domain intents" {
+    assert decode_key(key_press(terminal.KEY_ESCAPE, 0u8)) == .Some(.Cancel)
+    assert decode_key(key_press(terminal.KEY_ENTER, 0u8)) == .Some(.Select)
+    assert decode_key(key_press(99u32, terminal.MOD_CTRL)) == .Some(.ClearQuery)
+    assert decode_key(key_press(terminal.KEY_UP, 0u8)) == .Some(.MoveUp)
+    assert decode_key(key_press(112u32, terminal.MOD_CTRL)) == .Some(.MoveUp)
+    assert decode_key(key_press(107u32, terminal.MOD_CTRL)) == .Some(.MoveUp)
+    assert decode_key(key_press(terminal.KEY_DOWN, 0u8)) == .Some(.MoveDown)
+    assert decode_key(key_press(110u32, terminal.MOD_CTRL)) == .Some(.MoveDown)
+    assert decode_key(key_press(106u32, terminal.MOD_CTRL)) == .Some(.MoveDown)
+    assert decode_key(key_press(terminal.KEY_BACKSPACE, 0u8)) == .Some(.Backspace)
+    assert decode_key(terminal.Event.Key { code: 97u32, mods: 0u8, kind: terminal.KEY_RELEASE }).is_none()
+}
+
+test "tui initial render shows header, projects, input, and footer" {
+    let ps = sample_projects()
+    let state = picker_state(ps.view_of(), Icons { dir: "D", term: "T" })
+    let app = tui.TestApp.new<PickerMsg>(140u16, 35u16)
+    app.draw { mut v => draw_picker(state, mut v) }
+
+    assert app.contains("Projects")
+    assert app.contains("(3/3)")
+    assert app.contains("esc")
+    assert app.contains("> _")
+    assert app.contains("dev-cli")
+    assert app.contains("/repos/frontend")
+    assert app.contains("ctrl+n")
+    assert app.contains("enter")
+}
+
+test "tui small layout renders compact view" {
+    let ps = sample_projects()
+    let state = picker_state(ps.view_of(), Icons { dir: "D", term: "T" })
+    let app = tui.TestApp.new<PickerMsg>(80u16, 20u16)
+    app.draw { mut v => draw_picker(state, mut v) }
+
+    assert app.contains("Projects")
+    assert app.contains("dev-cli")
+    assert app.contains("frontend")
+}
+
+test "step_picker navigation moves cursor and clamps at bounds" {
+    let ps = sample_projects()
+    let s0 = picker_state(ps.view_of(), Icons {})
+
+    let (s1, a1) = step_picker(move s0, .MoveUp)
+    assert a1 is .Redraw && s1.cursor == 0
+
+    let (s2, a2) = step_picker(move s1, .MoveDown)
+    assert a2 is .Redraw && s2.cursor == 1
+
+    let (s3, a3) = step_picker(move s2, .MoveDown)
+    assert a3 is .Redraw && s3.cursor == 2
+
+    let (s4, a4) = step_picker(move s3, .MoveDown)
+    assert a4 is .Redraw && s4.cursor == 2
+
+    let (s5, a5) = step_picker(move s4, .MoveUp)
+    assert a5 is .Redraw && s5.cursor == 1
+}
+
+test "tui typing filters projects, backspace deletes utf8 char, ctrl+c clears without quitting" {
+    let ps = sample_projects()
+    let state = picker_state(ps.view_of(), Icons { dir: "D", term: "T" })
+    let app = tui.TestApp.new<PickerMsg>(100u16, 24u16)
+
+    let (state, act1) = handle_picker_key(move state, key_press(0xF8u32, 0u8))
+    assert act1 is .Redraw
+    assert state.query == "ø"
+    assert state.filtered.len() == 1
+    assert state.filtered[0].name == "øl-project"
+
+    app.draw { mut v => draw_picker(state, mut v) }
+    assert app.contains("(1/3)")
+    assert app.contains("øl-project")
+
+    let (state, act2) = handle_picker_key(move state, key_press(terminal.KEY_BACKSPACE, 0u8))
+    assert act2 is .Redraw
+    assert state.query == ""
+    assert state.filtered.len() == 3
+
+    let (state, _) = handle_picker_key(move state, key_press(122u32, 0u8))
+    let (state, _) = handle_picker_key(move state, key_press(122u32, 0u8))
+    let (state, _) = handle_picker_key(move state, key_press(122u32, 0u8))
+    assert state.filtered.is_empty()
+    app.draw { mut v => draw_picker(state, mut v) }
+    assert app.contains("No matches")
+
+    let (state, act3) = handle_picker_key(move state, key_press(99u32, terminal.MOD_CTRL))
+    assert act3 is .Redraw
+    assert state.query == ""
+    assert state.filtered.len() == 3
+}
+
+test "step_picker enter selects current item and esc cancels" {
+    let ps = sample_projects()
+    let s0 = picker_state(ps.view_of(), Icons {})
+    let (s1, _) = step_picker(move s0, .MoveDown)
+    let (s2, act) = step_picker(move s1, .Select)
+    assert act is .Quit
+    assert s2.selected == .Some(Project { name: "frontend", path: "/repos/frontend" })
+
+    let c0 = picker_state(ps.view_of(), Icons {})
+    let (c1, cact) = step_picker(move c0, .Cancel)
+    assert cact is .Quit
+    assert c1.selected.is_none()
+}
+
+test "prop: InsertChar then Backspace restores query and ClearQuery resets all" (seed: u64, mut t: std.Tape) {
+    let ps = sample_projects()
+    let s0 = picker_state(ps.view_of(), Icons {})
+    let idx = t.pick(26)
+    let ch = std.text.Char((97 + idx).to_u32())
+
+    let (s1, _) = step_picker(move s0, .InsertChar { ch })
+    assert s1.query.len() == 1
+
+    let (s2, _) = step_picker(move s1, .Backspace)
+    assert s2.query == ""
+    assert s2.filtered.len() == ps.len()
+
+    let (s3, _) = step_picker(move s2, .InsertChar { ch })
+    let (s4, a4) = step_picker(move s3, .ClearQuery)
+    assert a4 is .Redraw
+    assert s4.query == ""
+    assert s4.filtered.len() == ps.len()
+}
+
+test "visible_range scrolls window with cursor" {
+    assert visible_range(0, 5, 0) == (0, 0)
+    assert visible_range(10, 5, 0) == (0, 5)
+    assert visible_range(10, 5, 4) == (0, 5)
+    assert visible_range(10, 5, 5) == (1, 6)
+    assert visible_range(10, 5, 9) == (5, 10)
+}

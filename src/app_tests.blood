@@ -1,0 +1,201 @@
+namespace dev
+
+priv struct RecordedCalls {
+    renamed_to: Option<str> = .None,
+    opened_path: Option<str> = .None,
+}
+
+priv layer DemoDiscovery: Discovery {
+    fn discover(_args: [str]) -> Vec<Project> fails { Error } {
+        [Project { name: "demo", path: "/repos/demo" }]
+    }
+}
+
+priv layer EmptyDiscovery: Discovery {
+    fn discover(_args: [str]) -> Vec<Project> fails { Error } {
+        []
+    }
+}
+
+priv layer FailingDiscovery: Discovery {
+    fn discover(_args: [str]) -> Vec<Project> fails { Error } {
+        fail .Io { detail: "No such file or directory: /missing" }
+    }
+}
+
+priv layer PickFirst: Picker {
+    fn pick(projects: [Project], _icons: Icons) -> Option<Project> fails { Error } {
+        if projects.len() > 0 {
+            .Some(projects[0].clone())
+        } else {
+            .None
+        }
+    }
+}
+
+priv layer PickCancel: Picker {
+    fn pick(_projects: [Project], _icons: Icons) -> Option<Project> fails { Error } {
+        .None
+    }
+}
+
+priv layer RecordingTerm(log: std.sync.Shared<std.sync.Mutex<RecordedCalls>>): Terminal {
+    fn open_editor(path: str) fails { TermError } {
+        std.sync.Shared.with_mutex(log) { mut rec =>
+            rec.opened_path = .Some(path.clone())
+        }
+    }
+
+    fn rename_tab(name: str) {
+        std.sync.Shared.with_mutex(log) { mut rec =>
+            rec.renamed_to = .Some(name.clone())
+        }
+    }
+}
+
+priv layer FailingTerm: Terminal {
+    fn open_editor(_path: str) fails { TermError } {
+        fail .NoEditor
+    }
+    fn rename_tab(_name: str) {}
+}
+
+test "detect_multiplexer recognizes Zellij, Tmux, and Default" {
+    let zellij_env = std.sys.EnvMap.from([("ZELLIJ", "0"), ("TMUX", "/tmp/tmux")])?
+    provide { std.sys.Env.Fixed(move zellij_env) } {
+        assert detect_multiplexer() == .Zellij
+    }
+
+    let tmux_env = std.sys.EnvMap.from([("TMUX", "/tmp/tmux")])?
+    provide { std.sys.Env.Fixed(move tmux_env) } {
+        assert detect_multiplexer() == .Tmux
+    }
+
+    provide { std.sys.Env.Empty } {
+        assert detect_multiplexer() == .Default
+    }
+}
+
+test "editor_from_env checks EDITOR then VISUAL then fails" {
+    let both = std.sys.EnvMap.from([("EDITOR", "nvim"), ("VISUAL", "code")])?
+    provide { std.sys.Env.Fixed(move both) } {
+        assert editor_from_env()? == "nvim"
+    }
+
+    let visual_only = std.sys.EnvMap.from([("VISUAL", "hx")])?
+    provide { std.sys.Env.Fixed(move visual_only) } {
+        assert editor_from_env()? == "hx"
+    }
+
+    provide { std.sys.Env.Empty } {
+        let res = try editor_from_env()
+        assert res == .Err(.NoEditor)
+    }
+}
+
+test "editor_command and rename_command match expected specs" {
+    assert editor_command(.Zellij, "nvim", "/repos/demo") == CommandSpec {
+        program: "zellij",
+        cwd: "",
+        args: ["run", "--cwd", "/repos/demo", "-c", "-i", "--", "nvim"],
+    }
+    assert editor_command(.Tmux, "nvim", "/repos/demo") == CommandSpec {
+        program: "tmux",
+        cwd: "",
+        args: ["respawn-pane", "-k", "-c", "/repos/demo", "nvim"],
+    }
+    assert editor_command(.Default, "nvim", "/repos/demo") == CommandSpec {
+        program: "nvim",
+        cwd: "/repos/demo",
+        args: ["."],
+    }
+
+    assert rename_command(.Zellij, "T demo") == .Some(CommandSpec {
+        program: "zellij",
+        cwd: "",
+        args: ["action", "rename-tab", "T demo"],
+    })
+    assert rename_command(.Tmux, "T demo") == .Some(CommandSpec {
+        program: "tmux",
+        cwd: "",
+        args: ["rename-window", "T demo"],
+    })
+    assert rename_command(.Default, "T demo").is_none()
+}
+
+test "app run with print_path returns path without renaming or opening editor" {
+    let log = std.sync.Shared.new_mutex(RecordedCalls {})
+    defer std.sync.Shared.release_mutex(move log)
+
+    provide { DemoDiscovery, PickFirst, RecordingTerm(log) } {
+        let out = run([], Options { print_path: true }, Icons {})?
+        assert out == "/repos/demo"
+    }
+
+    std.sync.Shared.with_mutex(log) { mut rec =>
+        assert rec.renamed_to.is_none()
+        assert rec.opened_path.is_none()
+    }
+}
+
+test "app run renames tab and opens editor by default" {
+    let log = std.sync.Shared.new_mutex(RecordedCalls {})
+    defer std.sync.Shared.release_mutex(move log)
+
+    provide { DemoDiscovery, PickFirst, RecordingTerm(log) } {
+        let out = run([], Options {}, Icons { dir: "D", term: "T" })?
+        assert out == ""
+    }
+
+    std.sync.Shared.with_mutex(log) { mut rec =>
+        assert rec.renamed_to == .Some("T demo")
+        assert rec.opened_path == .Some("/repos/demo")
+    }
+}
+
+test "app run with no_update_title skips tab rename" {
+    let log = std.sync.Shared.new_mutex(RecordedCalls {})
+    defer std.sync.Shared.release_mutex(move log)
+
+    provide { DemoDiscovery, PickFirst, RecordingTerm(log) } {
+        let out = run([], Options { no_update_title: true }, Icons {})?
+        assert out == ""
+    }
+
+    std.sync.Shared.with_mutex(log) { mut rec =>
+        assert rec.renamed_to.is_none()
+        assert rec.opened_path == .Some("/repos/demo")
+    }
+}
+
+test "app run fails with NoProjects when nothing is discovered" {
+    let log = std.sync.Shared.new_mutex(RecordedCalls {})
+    defer std.sync.Shared.release_mutex(move log)
+
+    provide { EmptyDiscovery, PickFirst, RecordingTerm(log) } {
+        let res = try run([], Options {}, Icons {})
+        assert res == .Err(.NoProjects)
+    }
+}
+
+test "app run fails with Cancelled when picker returns None" {
+    let log = std.sync.Shared.new_mutex(RecordedCalls {})
+    defer std.sync.Shared.release_mutex(move log)
+
+    provide { DemoDiscovery, PickCancel, RecordingTerm(log) } {
+        let res = try run([], Options {}, Icons {})
+        assert res == .Err(.Cancelled)
+    }
+}
+
+test "app run propagates Discovery IoError and wraps TermError" {
+    provide { FailingDiscovery, PickFirst, FailingTerm } {
+        let missing = try run(["/missing"], Options {}, Icons {})
+        assert missing is .Err(.Io { .. })
+    }
+
+    provide { DemoDiscovery, PickFirst, FailingTerm } {
+        let term_err = try run([], Options {}, Icons {})
+        assert term_err == .Err(.Term { err: .NoEditor })
+    }
+}

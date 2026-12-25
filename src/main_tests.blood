@@ -1,0 +1,28 @@
+namespace dev
+
+test "cli parses short and long flags with positional paths" {
+    let c1 = cli.parse_spec<Cli>(dev_spec(), ["-p", "-n", "/work", "/personal"])?
+    assert !c1.version
+    assert c1.print_path
+    assert c1.no_update_title
+    assert c1.paths == ["/work", "/personal"]
+
+    let c2 = cli.parse_spec<Cli>(dev_spec(), ["--version"])?
+    assert c2.version
+
+    let c3 = cli.parse_spec<Cli>(dev_spec(), ["-v"])?
+    assert c3.version
+
+    let c4 = cli.parse_spec<Cli>(dev_spec(), ["--print-path", "--no-update-title"])?
+    assert c4.print_path
+    assert c4.no_update_title
+    assert c4.paths.is_empty()
+}
+
+test "format_error produces expected user messages" {
+    assert format_error(.NoProjects) == "no projects found"
+    assert format_error(.Cancelled) == "no project found"
+    assert format_error(.Term { err: .NoEditor }) == "$$VISUAL or $$EDITOR is not set"
+    assert format_error(.Term { err: .CommandFailed { program: "nvim", detail: "exited with status 1" } }) == "nvim: exited with status 1"
+    assert format_error(.Io { detail: "missing" }) == "missing"
+}

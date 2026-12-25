@@ -1,0 +1,144 @@
+namespace dev
+
+priv fn make_repo(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.join(path, ".git"))?
+}
+
+test "discover finds git repos" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.tasks.PoolTasks } {
+        make_repo("/home/user/project-a")?
+        make_repo("/home/user/project-b")?
+
+        let found = discover(["/home/user"])?
+        assert found.len() == 2
+    }
+}
+
+test "discover ignores non-git dirs" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/home/user/not-a-project")?
+        make_repo("/home/user/real-project")?
+
+        let found = discover(["/home/user"])?
+        assert found.len() == 1
+        assert found[0].name == "real-project"
+    }
+}
+
+test "discover respects depth limit" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.tasks.PoolTasks } {
+        make_repo("/org/project")?
+        make_repo("/org/deep/nested/project")?
+
+        let found = discover(["/"])?
+        assert found.len() == 1
+        assert found[0].path == "/org/project"
+    }
+}
+
+test "discover deduplicates projects" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.tasks.PoolTasks } {
+        make_repo("/home/user/project")?
+
+        let found = discover(["/home/user", "/home/user"])?
+        assert found.len() == 1
+    }
+}
+
+test "discover returns empty for empty paths" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.tasks.PoolTasks } {
+        let found = discover([])?
+        assert found.is_empty()
+    }
+}
+
+test "discover returns empty for no matches" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/home/user/not-a-project")?
+
+        let found = discover(["/home/user"])?
+        assert found.is_empty()
+    }
+}
+
+test "discover extracts project name from path" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.tasks.PoolTasks } {
+        make_repo("/home/user/my-project")?
+
+        let found = discover(["/home/user"])?
+        assert found.len() == 1
+        assert found[0].name == "my-project"
+        assert found[0].path == "/home/user/my-project"
+    }
+}
+
+test "discover handles multiple search paths" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.tasks.PoolTasks } {
+        make_repo("/root1/project-a")?
+        make_repo("/root2/project-b")?
+
+        let found = discover(["/root1", "/root2"])?
+        assert found.len() == 2
+    }
+}
+
+test "discover skips hidden directories" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.tasks.PoolTasks } {
+        make_repo("/home/user/.hidden/secret-project")?
+        make_repo("/home/user/visible-project")?
+
+        let found = discover(["/home/user"])?
+        assert found.len() == 1
+        assert found[0].name == "visible-project"
+    }
+}
+
+test "discover fails on nonexistent sole path" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.tasks.PoolTasks } {
+        let res = try discover(["/nonexistent/path/that/does/not/exist"])
+        assert res.is_err()
+    }
+}
+
+test "discover tolerates nonexistent path when another path succeeds" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.tasks.PoolTasks } {
+        make_repo("/valid/project-a")?
+
+        let found = discover(["/nonexistent", "/valid"])?
+        assert found.len() == 1
+        assert found[0].name == "project-a"
+    }
+}
+
+test "discover uses DEV_PATHS env when args are empty" {
+    let env = std.sys.EnvMap.from([("DEV_PATHS", "/work /personal")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.PoolTasks } {
+        make_repo("/work/api")?
+        make_repo("/personal/blog")?
+
+        let found = discover([])?
+        assert found.len() == 2
+    }
+}
+
+test "discover falls back to HOME env when DEV_PATHS is unset" {
+    let env = std.sys.EnvMap.from([("HOME", "/home/alice")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.PoolTasks } {
+        make_repo("/home/alice/dotfiles")?
+
+        let found = discover([])?
+        assert found.len() == 1
+        assert found[0].name == "dotfiles"
+    }
+}
+
+test "discover stops at parent git repo even with nested repo" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.tasks.PoolTasks } {
+        make_repo("/home/user/parent")?
+        make_repo("/home/user/parent/-nested")?
+
+        let found = discover(["/home/user"])?
+        assert found.len() == 1
+        assert found[0].name == "parent"
+    }
+}

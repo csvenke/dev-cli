@@ -1,0 +1,154 @@
+namespace dev
+
+@derive(Eq, Show)
+pub enum TermError {
+    NoEditor,
+    CommandFailed { program: str, detail: str },
+}
+
+@derive(Copy, Eq, Show)
+pub enum Multiplexer {
+    Zellij,
+    Tmux,
+    Default,
+}
+
+@derive(Eq, Show)
+pub struct CommandSpec {
+    pub program: str,
+    pub cwd: str,
+    pub args: Vec<str>,
+}
+
+pub fn detect_multiplexer() -> Multiplexer needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("ZELLIJ").is_some() {
+        return .Zellij
+    }
+    if std.sys.Env.var_non_empty("TMUX").is_some() {
+        return .Tmux
+    }
+    .Default
+}
+
+pub fn editor_from_env() -> str needs { std.sys.Env } fails { TermError } {
+    if std.sys.Env.var_non_empty("EDITOR") is .Some(editor) {
+        return editor
+    }
+    if std.sys.Env.var_non_empty("VISUAL") is .Some(editor) {
+        return editor
+    }
+    fail .NoEditor
+}
+
+pub fn editor_command(mux: Multiplexer, editor: str, path: str) -> CommandSpec {
+    match mux {
+        .Zellij => CommandSpec {
+            program: "zellij",
+            cwd: "",
+            args: ["run", "--cwd", path.clone(), "-c", "-i", "--", editor.clone()],
+        },
+        .Tmux => CommandSpec {
+            program: "tmux",
+            cwd: "",
+            args: ["respawn-pane", "-k", "-c", path.clone(), editor.clone()],
+        },
+        .Default => CommandSpec {
+            program: editor.clone(),
+            cwd: path.clone(),
+            args: ["."],
+        },
+    }
+}
+
+pub fn rename_command(mux: Multiplexer, name: str) -> Option<CommandSpec> {
+    match mux {
+        .Zellij => .Some(CommandSpec {
+            program: "zellij",
+            cwd: "",
+            args: ["action", "rename-tab", name.clone()],
+        }),
+        .Tmux => .Some(CommandSpec {
+            program: "tmux",
+            cwd: "",
+            args: ["rename-window", name.clone()],
+        }),
+        .Default => .None,
+    }
+}
+
+priv fn to_sys_command(spec: CommandSpec) -> std.sys.Command {
+    let cmd = std.sys.command(spec.program)
+    for a in spec.args {
+        cmd.args.push(a.clone())
+    }
+    if !spec.cwd.is_empty() {
+        std.sys.in_dir(mut cmd, spec.cwd)
+    }
+    cmd
+}
+
+priv fn run_interactive(spec: CommandSpec) needs { std.sys.Process } fails { TermError } {
+    let cmd = to_sys_command(spec)
+    let opts = std.sys.SpawnOptions {
+        stdin: .Inherit,
+        stdout: .Inherit,
+        stderr: .Inherit,
+        own_group: false,
+        reset_sigpipe: true,
+    }
+
+    let child = try { std.sys.spawn_io(cmd, opts)? } catch {
+        std.sys.IoError { kind, path } => fail .CommandFailed {
+            program: spec.program.clone(),
+            detail: "${kind} (${path})",
+        },
+    }
+
+    let status = try { child.wait()? } catch {
+        std.sys.IoError { kind, path } => fail .CommandFailed {
+            program: spec.program.clone(),
+            detail: "${kind} (${path})",
+        },
+    }
+
+    match status {
+        .Code { code: 0 } => (),
+        .Code { code } => fail .CommandFailed {
+            program: spec.program.clone(),
+            detail: "exited with status ${code}",
+        },
+        .Signal { number } => fail .CommandFailed {
+            program: spec.program.clone(),
+            detail: "terminated by signal ${number}",
+        },
+        .Unknown => fail .CommandFailed {
+            program: spec.program.clone(),
+            detail: "unknown exit status",
+        },
+    }
+}
+
+priv fn run_quiet(spec: CommandSpec) needs { std.sys.Process } {
+    let outcome: Result<std.sys.Output, std.sys.IoError> = try std.sys.Process.run_status(to_sys_command(spec))
+    match move outcome {
+        .Ok(_) | .Err(_) => (),
+    }
+}
+
+pub service Terminal {
+    fn open_editor(path: str) fails { TermError }
+    fn rename_tab(name: str)
+}
+
+pub layer Terminal.Live: Terminal needs { std.sys.Env, std.sys.Process } {
+    fn open_editor(path: str) fails { TermError } {
+        let editor = editor_from_env()?
+        run_interactive(editor_command(detect_multiplexer(), editor, path))?
+    }
+
+    fn rename_tab(name: str) {
+        if rename_command(detect_multiplexer(), name) is .Some(spec) {
+            run_quiet(spec)
+        }
+    }
+}

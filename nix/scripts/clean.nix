@@ -3,6 +3,6 @@
 writeShellApplication {
   name = "clean";
   text = ''
-    rm -rf dist/
+    rm -rf dist/ .blood/
   '';
 }

@@ -1,10 +1,10 @@
 # Binaries
 dist/
+/dev
 *.exe
 
-# Test/coverage
-*.test
-coverage.out
+# Blood
+.blood/
 
 # IDE
 .idea/
