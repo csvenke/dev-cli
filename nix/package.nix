@@ -4,6 +4,7 @@
   blood,
   clang,
   coreutils,
+  git,
 }:
 
 let
@@ -28,6 +29,7 @@ writeShellApplication {
     blood
     clang
     coreutils
+    git
   ];
   text = ''
     cache_root="''${XDG_CACHE_HOME:-$HOME/.cache}/dev-cli"
@@ -43,6 +45,7 @@ writeShellApplication {
       chmod -R u+w "$tmp"
       (
         cd "$tmp"
+        blood pkg fetch >&2
         blood build dev.main -o "$bin.tmp.$$" >&2
       )
       mv "$bin.tmp.$$" "$bin"

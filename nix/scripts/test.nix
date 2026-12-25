@@ -2,6 +2,7 @@
   writeShellApplication,
   blood,
   clang,
+  git,
 }:
 
 writeShellApplication {
@@ -9,8 +10,10 @@ writeShellApplication {
   runtimeInputs = [
     blood
     clang
+    git
   ];
   text = ''
+    blood pkg fetch
     blood test "$@"
   '';
 }

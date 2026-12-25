@@ -22,6 +22,7 @@ writeShellApplication {
       exit 0
     fi
 
+    blood pkg fetch
     mkdir -p dist
     blood build dev.main -o dist/dev
     git tag "$NEXT_TAG"
