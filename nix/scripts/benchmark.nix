@@ -1,9 +1,16 @@
-{ writeShellApplication, go }:
+{
+  writeShellApplication,
+  blood,
+  clang,
+}:
 
 writeShellApplication {
   name = "benchmark";
-  runtimeInputs = [ go ];
+  runtimeInputs = [
+    blood
+    clang
+  ];
   text = ''
-    go test -bench=. ./...
+    blood bench "$@"
   '';
 }

@@ -1,0 +1,274 @@
+namespace dev
+
+priv fn pick_alpha(mut t: std.Tape, max_len: u64) -> str {
+    let len = t.pick(max_len + 1)
+    let b = std.bytes.Bytes.with_capacity(len)
+    for _ in 0..len {
+        let idx = t.pick(52)
+        let ch: u8 = if idx < 26 { (97 + idx).to_u8() } else { (65 + idx - 26).to_u8() }
+        b.push_byte(ch)
+    }
+    b.to_str() ?? ""
+}
+
+priv fn pick_projects(mut t: std.Tape, max_count: u64) -> Vec<Project> {
+    let n = t.pick(max_count + 1)
+    let out: Vec<Project> = Vec.with_capacity(n)
+    for _ in 0..n {
+        let name = pick_alpha(mut t, 12)
+        let path = "/$name"
+        out.push(Project { name, path })
+    }
+    out
+}
+
+test "filter empty query returns all" {
+    let ps = [
+        Project { name: "project-a", path: "/repos/project-a" },
+        Project { name: "project-b", path: "/repos/project-b" },
+    ]
+    let res = filter(ps, "")
+    assert res.len() == 2
+    assert res[0] == ps[0] && res[1] == ps[1]
+}
+
+test "filter matches by name" {
+    let ps = [
+        Project { name: "frontend", path: "/repos/frontend" },
+        Project { name: "backend", path: "/repos/backend" },
+        Project { name: "api", path: "/repos/api" },
+    ]
+    let res = filter(ps, "front")
+    assert res.len() == 1
+    assert res[0].name == "frontend"
+}
+
+test "filter matches by path" {
+    let ps = [
+        Project { name: "app", path: "/home/user/repos/app" },
+        Project { name: "lib", path: "/home/user/libs/lib" },
+    ]
+    let res = filter(ps, "libs")
+    assert res.len() == 1
+    assert res[0].name == "lib"
+}
+
+test "filter is case insensitive" {
+    let ps = [Project { name: "MyProject", path: "/repos/MyProject" }]
+    let queries = ["myproject", "MYPROJECT", "MyProject", "myPROJECT"]
+    for q in queries {
+        let res = filter(ps, q)
+        assert res.len() == 1
+    }
+}
+
+test "filter no matches returns empty" {
+    let ps = [
+        Project { name: "frontend", path: "/repos/frontend" },
+        Project { name: "backend", path: "/repos/backend" },
+    ]
+    let res = filter(ps, "nonexistent")
+    assert res.is_empty()
+}
+
+test "filter partial matches" {
+    let ps = [Project { name: "my-awesome-project", path: "/repos/my-awesome-project" }]
+    let partials = ["my", "awesome", "project", "my-awesome", "awesome-project"]
+    for q in partials {
+        let res = filter(ps, q)
+        assert res.len() == 1
+    }
+}
+
+test "filter empty project list" {
+    let ps: Vec<Project> = []
+    let res = filter(ps, "anything")
+    assert res.is_empty()
+}
+
+test "filter fuzzy matches out of order" {
+    let ps = [
+        Project { name: "dev-cli", path: "/repos/dev-cli" },
+        Project { name: "frontend", path: "/repos/frontend" },
+    ]
+    let res = filter(ps, "dc")
+    assert res.len() == 1
+    assert res[0].name == "dev-cli"
+}
+
+test "filter fuzzy ranks better matches first" {
+    let ps = [
+        Project { name: "other-project", path: "/repos/other-project" },
+        Project { name: "dev-cli", path: "/repos/dev-cli" },
+        Project { name: "xdevxcli", path: "/repos/xdevxcli" },
+    ]
+    let res = filter(ps, "devcli")
+    assert res.len() == 2
+    assert res[0].name == "dev-cli"
+}
+
+test "filter prefers word boundary matches" {
+    let ps = [
+        Project { name: "xdev", path: "/repos/xdev" },
+        Project { name: "dev-cli", path: "/repos/dev-cli" },
+    ]
+    let res = filter(ps, "dev")
+    assert res.len() == 2
+    assert res[0].name == "dev-cli"
+}
+
+test "filter matches Norwegian characters" {
+    let ps = [
+        Project { name: "øl-project", path: "/repos/øl-project" },
+        Project { name: "særen", path: "/repos/særen" },
+        Project { name: "håland", path: "/repos/håland" },
+    ]
+
+    let r1 = filter(ps, "øl")
+    assert r1.len() == 1 && r1[0].name == "øl-project"
+
+    let r2 = filter(ps, "sæ")
+    assert r2.len() == 1 && r2[0].name == "særen"
+
+    let r3 = filter(ps, "hå")
+    assert r3.len() == 1 && r3[0].name == "håland"
+}
+
+test "filter Norwegian case insensitive" {
+    let ps = [
+        Project { name: "ØL-PROJECT", path: "/repos/ØL-PROJECT" },
+        Project { name: "SÆREN", path: "/repos/SÆREN" },
+        Project { name: "HÅLAND", path: "/repos/HÅLAND" },
+    ]
+
+    assert filter(ps, "øl")[0].name == "ØL-PROJECT"
+    assert filter(ps, "øL")[0].name == "ØL-PROJECT"
+    assert filter(ps, "ØL")[0].name == "ØL-PROJECT"
+    assert filter(ps, "sæ")[0].name == "SÆREN"
+    assert filter(ps, "SÆ")[0].name == "SÆREN"
+    assert filter(ps, "hå")[0].name == "HÅLAND"
+    assert filter(ps, "HÅ")[0].name == "HÅLAND"
+}
+
+test "filter Norwegian fuzzy matching" {
+    let ps = [
+        Project { name: "første-prosjekt", path: "/repos/første-prosjekt" },
+        Project { name: "anden-prosjekt", path: "/repos/anden-prosjekt" },
+    ]
+
+    let r1 = filter(ps, "fp")
+    assert r1.len() == 1 && r1[0].name == "første-prosjekt"
+
+    let r2 = filter(ps, "ap")
+    assert r2.len() == 1 && r2[0].name == "anden-prosjekt"
+}
+
+test "filter Norwegian word boundary" {
+    let ps = [
+        Project { name: "xølx", path: "/repos/xølx" },
+        Project { name: "øl-project", path: "/repos/øl-project" },
+    ]
+    let res = filter(ps, "øl")
+    assert res.len() == 2
+    assert res[0].name == "øl-project"
+}
+
+test "score matches all characters in order" {
+    assert fuzzy_score("abc", "abc").is_some()
+    assert fuzzy_score("abc", "aXbXc").is_some()
+    assert fuzzy_score("dc", "dev-cli").is_some()
+    assert fuzzy_score("fnt", "frontend").is_some()
+    assert fuzzy_score("abc", "cba").is_none()
+    assert fuzzy_score("abc", "ab").is_none()
+    assert fuzzy_score("xyz", "abc").is_none()
+}
+
+test "score consecutive matches score higher" {
+    let consecutive = fuzzy_score("dev", "dev-cli") ?? -1
+    let scattered = fuzzy_score("dev", "dXeXv") ?? -1
+    assert consecutive > scattered
+}
+
+test "score word boundary matches score higher" {
+    let at_start = fuzzy_score("dev", "dev-cli") ?? -1
+    let in_middle = fuzzy_score("dev", "mydev") ?? -1
+    assert at_start > in_middle
+}
+
+// Property-based tests (native Blood std.Tape)
+
+test "prop: score is non-negative when matched" (seed: u64, mut t: std.Tape) {
+    let q = pick_alpha(mut t, 12)
+    let target = pick_alpha(mut t, 16)
+    let ok = match fuzzy_score(q, target) {
+        .Some(s) => s >= 0,
+        .None => true,
+    }
+    assert ok
+}
+
+test "prop: empty query always matches" (seed: u64, mut t: std.Tape) {
+    let target = pick_alpha(mut t, 16)
+    assert fuzzy_score("", target).is_some()
+}
+
+test "prop: ascii query longer than target never matches" (seed: u64, mut t: std.Tape) {
+    let target = pick_alpha(mut t, 10)
+    let extra = pick_alpha(mut t, 5)
+    let q = "${target}a${extra}"
+    assert fuzzy_score(q, target).is_none()
+}
+
+test "prop: exact match always succeeds" (seed: u64, mut t: std.Tape) {
+    let s = pick_alpha(mut t, 16)
+    assert fuzzy_score(s, s).is_some()
+}
+
+test "prop: prefix always matches" (seed: u64, mut t: std.Tape) {
+    let tail = pick_alpha(mut t, 15)
+    let target = "a${tail}"
+    let half = target.len() / 2
+    let prefix_len = if half > 0 { half } else { 1 }
+    let prefix = target[0..prefix_len].clone()
+    assert fuzzy_score(prefix, target).is_some()
+}
+
+test "prop: filter result is subset of input" (seed: u64, mut t: std.Tape) {
+    let ps = pick_projects(mut t, 12)
+    let q = pick_alpha(mut t, 6)
+    let res = filter(ps, q)
+    for r in res {
+        let found = false
+        for p in ps {
+            if r == p {
+                found = true
+                break
+            }
+        }
+        assert found
+    }
+}
+
+test "prop: filter result never larger than input" (seed: u64, mut t: std.Tape) {
+    let ps = pick_projects(mut t, 12)
+    let q = pick_alpha(mut t, 6)
+    let res = filter(ps, q)
+    assert res.len() <= ps.len()
+}
+
+test "prop: empty query returns all projects" (seed: u64, mut t: std.Tape) {
+    let ps = pick_projects(mut t, 12)
+    let res = filter(ps, "")
+    assert res.len() == ps.len()
+}
+
+test "prop: filtering is idempotent" (seed: u64, mut t: std.Tape) {
+    let ps = pick_projects(mut t, 12)
+    let q = pick_alpha(mut t, 6)
+    let first = filter(ps, q)
+    let second = filter(first.view_of(), q)
+    assert first.len() == second.len()
+    for i in 0..first.len() {
+        assert first[i] == second[i]
+    }
+}

@@ -2,7 +2,8 @@
   writeShellApplication,
   git,
   svu,
-  goreleaser,
+  blood,
+  clang,
 }:
 
 writeShellApplication {
@@ -10,7 +11,8 @@ writeShellApplication {
   runtimeInputs = [
     git
     svu
-    goreleaser
+    blood
+    clang
   ];
   text = ''
     NEXT_TAG=$(svu next)
@@ -20,8 +22,9 @@ writeShellApplication {
       exit 0
     fi
 
+    mkdir -p dist
+    blood build dev.main -o dist/dev
     git tag "$NEXT_TAG"
     git push --tags
-    goreleaser release --clean
   '';
 }

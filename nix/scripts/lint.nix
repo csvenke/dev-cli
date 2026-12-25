@@ -1,17 +1,17 @@
 {
   writeShellApplication,
-  go,
-  golangci-lint,
+  blood,
+  clang,
 }:
 
 writeShellApplication {
   name = "lint";
   runtimeInputs = [
-    go
-    golangci-lint
+    blood
+    clang
   ];
   text = ''
-    export GOFLAGS="-buildvcs=false"
-    golangci-lint run ./...
+    blood check
+    blood lint
   '';
 }

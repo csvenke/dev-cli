@@ -1,0 +1,93 @@
+namespace dev
+
+priv const VERSION: str = "0.1.0"
+
+@derive(cli.Command)
+priv struct Cli {
+    @cli.Command(short: "v", help: "print version")
+    version: bool,
+    @cli.Command(short: "p", help: "print selected project path to stdout")
+    print_path: bool,
+    @cli.Command(short: "n", help: "do not update terminal tab title")
+    no_update_title: bool,
+    @cli.Command(positional: true, value_name: "PATH", help: "directories to search for git repositories")
+    paths: Vec<str>,
+}
+
+priv fn dev_spec() -> cli.Spec {
+    let spec = cli.root("dev", "Effortless project navigation for the terminal")
+    cli.Command.spec<Cli>(mut spec, cli.ROOT_CMD)
+    cli.with_usage_lines(move spec, ["dev [options] [path...]"])
+}
+
+priv fn format_error(err: Error) -> str {
+    match err {
+        .Io { detail } => detail.clone(),
+        .NoProjects => "no projects found",
+        .Cancelled => "no project found",
+        .Term { err: .NoEditor } => "$$VISUAL or $$EDITOR is not set",
+        .Term { err: .CommandFailed { program, detail } } => "${program}: ${detail}",
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let raw_args = std.os.args()
+        let parsed: Result<Cli, cli.Usage> = try cli.parse_spec<Cli>(dev_spec(), raw_args.view_of())
+        let c = match move parsed {
+            .Ok(v) => v,
+            .Err(u) => return cli.report(move u),
+        }
+
+        if c.version {
+            try {
+                std.sys.Stdio.write_out("${VERSION}\n")?
+            } catch {
+                e => {
+                    std.sys.Stdio.eprintln("${e}")
+                    return 1u8
+                },
+            }
+            return 0u8
+        }
+
+        let roots = resolve_paths(c.paths.view_of())
+        let options = Options {
+            print_path: c.print_path,
+            no_update_title: c.no_update_title,
+        }
+        let icons = Icons {}
+
+        let res: Result<str, Error> = provide {
+            std.tasks.PoolTasks,
+            std.os.Libc,
+            std.os.ExitCleanup,
+            terminal.HostSys,
+            terminal.TermWakeCtlSys,
+            Discovery.Live,
+            Terminal.Live,
+            Picker.Live,
+        } {
+            try run(roots.view_of(), options, icons)
+        }
+        match move res {
+            .Ok(out) => {
+                if !out.is_empty() {
+                    try {
+                        std.sys.Stdio.write_out("${out}\n")?
+                    } catch {
+                        e => {
+                            std.sys.Stdio.eprintln("${e}")
+                            return 1u8
+                        },
+                    }
+                }
+                0u8
+            },
+            .Err(err) => {
+                std.sys.Stdio.eprintln(format_error(err))
+                1u8
+            },
+        }
+    }
+}
