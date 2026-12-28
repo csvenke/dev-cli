@@ -5,40 +5,33 @@
   };
 
   outputs =
-    inputs@{
-      self,
-      flake-parts,
-      nixpkgs,
-      ...
-    }:
+    inputs@{ flake-parts, ... }:
     flake-parts.lib.mkFlake { inherit inputs; } {
-      systems = nixpkgs.lib.systems.flakeExposed;
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+        "aarch64-darwin"
+      ];
       perSystem =
-        { system, ... }:
+        { pkgs, ... }:
         let
-          pkgs = import nixpkgs {
-            inherit system;
-            overlays = [
-              (final: prev: {
-                go = prev.go_1_26;
-                buildGoModule = prev.buildGoModule.override { go = prev.go_1_26; };
-              })
-            ];
-          };
           inherit (pkgs) lib callPackage;
-          version = self.shortRev or self.dirtyShortRev or "snapshot";
+          blood = callPackage ./nix/blood.nix { };
           scripts = lib.packagesFromDirectoryRecursive {
-            inherit callPackage;
+            callPackage = lib.callPackageWith (pkgs // { inherit blood; });
             directory = ./nix/scripts;
           };
-          dev-cli = callPackage ./nix/package.nix {
-            inherit version;
+          dev = callPackage ./nix/package.nix {
+            inherit blood;
           };
-          shell = callPackage ./nix/shell.nix { };
+          shell = callPackage ./nix/shell.nix {
+            inherit blood;
+          };
         in
         {
           packages = scripts // {
-            default = dev-cli;
+            default = dev;
+            inherit blood;
           };
           devShells = {
             default = shell;

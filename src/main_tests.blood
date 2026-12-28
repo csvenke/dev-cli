@@ -1,0 +1,149 @@
+namespace dev
+
+priv struct RecordedCalls {
+    renamed_to: Option<str> = .None,
+    opened_path: Option<str> = .None,
+}
+
+priv layer DemoDiscovery: Discovery {
+    fn discover(_args: [str]) -> Vec<Project> fails { Error } {
+        [Project { name: "demo", path: "/repos/demo" }]
+    }
+}
+
+priv layer EmptyDiscovery: Discovery {
+    fn discover(_args: [str]) -> Vec<Project> fails { Error } {
+        []
+    }
+}
+
+priv layer FailingDiscovery: Discovery {
+    fn discover(_args: [str]) -> Vec<Project> fails { Error } {
+        fail .Io { detail: "No such file or directory: /missing" }
+    }
+}
+
+priv layer PickFirst: Picker {
+    fn pick(projects: [Project], _icons: Icons) -> Option<Project> fails { Error } {
+        if projects.len() > 0 {
+            .Some(projects[0].clone())
+        } else {
+            .None
+        }
+    }
+}
+
+priv layer PickCancel: Picker {
+    fn pick(_projects: [Project], _icons: Icons) -> Option<Project> fails { Error } {
+        .None
+    }
+}
+
+priv layer RecordingTerm(log: std.sync.Shared<std.sync.Mutex<RecordedCalls>>): Terminal {
+    fn open_editor(path: str) fails { TermError } {
+        std.sync.Shared.with_mutex(log) { mut rec =>
+            rec.opened_path = .Some(path.clone())
+        }
+    }
+
+    fn rename_tab(name: str) {
+        std.sync.Shared.with_mutex(log) { mut rec =>
+            rec.renamed_to = .Some(name.clone())
+        }
+    }
+}
+
+priv layer FailingTerm: Terminal {
+    fn open_editor(_path: str) fails { TermError } {
+        fail .NoEditor
+    }
+    fn rename_tab(_name: str) {}
+}
+
+priv fn run_recorded(options: Options, icons: Icons) -> (str, RecordedCalls) fails { Error } {
+    let log = std.sync.Shared.new_mutex(RecordedCalls {})
+    defer std.sync.Shared.release_mutex(move log)
+
+    let out = provide { DemoDiscovery, PickFirst, RecordingTerm(log) } {
+        run([], options, icons)?
+    }
+
+    let calls = std.sync.Shared.with_mutex(log) { mut rec =>
+        std.mem.replace(mut rec, RecordedCalls {})
+    }
+    (out, calls)
+}
+
+test "cli parses short and long flags with positional paths" {
+    let c1 = cli.parse_spec<Cli>(dev_spec(), ["-p", "-n", "/work", "/personal"])?
+    assert !c1.version
+    assert c1.print_path
+    assert c1.no_update_title
+    assert c1.paths == ["/work", "/personal"]
+
+    let c2 = cli.parse_spec<Cli>(dev_spec(), ["--version"])?
+    assert c2.version
+
+    let c3 = cli.parse_spec<Cli>(dev_spec(), ["-v"])?
+    assert c3.version
+
+    let c4 = cli.parse_spec<Cli>(dev_spec(), ["--print-path", "--no-update-title"])?
+    assert c4.print_path
+    assert c4.no_update_title
+    assert c4.paths.is_empty()
+}
+
+test "format_error produces expected user messages" {
+    assert format_error(.NoProjects) == "no projects found"
+    assert format_error(.Cancelled) == "no project found"
+    assert format_error(.Term { err: .NoEditor }) == "$$VISUAL or $$EDITOR is not set"
+    assert format_error(.Term { err: .CommandFailed { program: "nvim", detail: "exited with status 1" } }) == "nvim: exited with status 1"
+    assert format_error(.Io { detail: "missing" }) == "missing"
+}
+
+test "run with print_path returns path without renaming or opening editor" {
+    let (out, calls) = run_recorded(Options { print_path: true }, Icons {})?
+    assert out == "/repos/demo"
+    assert calls.renamed_to.is_none()
+    assert calls.opened_path.is_none()
+}
+
+test "run renames tab and opens editor by default" {
+    let (out, calls) = run_recorded(Options {}, Icons { dir: "D", term: "T" })?
+    assert out == ""
+    assert calls.renamed_to == .Some("T demo")
+    assert calls.opened_path == .Some("/repos/demo")
+}
+
+test "run with no_update_title skips tab rename" {
+    let (out, calls) = run_recorded(Options { no_update_title: true }, Icons {})?
+    assert out == ""
+    assert calls.renamed_to.is_none()
+    assert calls.opened_path == .Some("/repos/demo")
+}
+
+test "run fails with NoProjects when nothing is discovered" {
+    provide { EmptyDiscovery, PickFirst, FailingTerm } {
+        let res = try run([], Options {}, Icons {})
+        assert res == .Err(.NoProjects)
+    }
+}
+
+test "run fails with Cancelled when picker returns None" {
+    provide { DemoDiscovery, PickCancel, FailingTerm } {
+        let res = try run([], Options {}, Icons {})
+        assert res == .Err(.Cancelled)
+    }
+}
+
+test "run propagates Discovery IoError and wraps TermError" {
+    provide { FailingDiscovery, PickFirst, FailingTerm } {
+        let missing = try run(["/missing"], Options {}, Icons {})
+        assert missing is .Err(.Io { .. })
+    }
+
+    provide { DemoDiscovery, PickFirst, FailingTerm } {
+        let term_err = try run([], Options {}, Icons {})
+        assert term_err == .Err(.Term { err: .NoEditor })
+    }
+}

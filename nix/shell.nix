@@ -1,19 +1,19 @@
 {
   mkShell,
-  go,
-  gopls,
-  golangci-lint,
   nixd,
+  clang,
+  blood,
 }:
 
 mkShell {
   packages = [
-    go
-    gopls
-    golangci-lint
+    blood
+    clang
     nixd
   ];
+
   shellHook = ''
-    export GOFLAGS="-buildvcs=false"
+    export BLOOD_CC="''${BLOOD_CC:-${clang}/bin/clang}"
+    export BLOOD_STD_STORE="''${BLOOD_STD_STORE:-${blood}/libexec/blood/std-store}"
   '';
 }

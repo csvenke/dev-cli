@@ -1,0 +1,368 @@
+namespace dev
+
+priv const SMALL_WIDTH_THRESHOLD: u16 = 120
+priv const SMALL_HEIGHT_THRESHOLD: u16 = 25
+// 44 cells (2 border + 4 horizontal padding = 38 inner cells) fits the 36-cell footer cleanly.
+priv const MIN_CONTENT_WIDTH: u16 = 44
+priv const LIST_PADDING_LINES: u16 = 10
+priv const MIN_LIST_HEIGHT: u64 = 5
+priv const MIN_FIXED_LIST_HEIGHT: u64 = 10
+priv const MAX_BOXED_LIST_HEIGHT: u64 = 20
+priv const BOX_PADDING: u16 = 4
+priv const LINE_PADDING: u64 = 4
+priv const LINE_WIDTH_BASE: u64 = 8
+
+priv const CTRL_C_RAW: u32 = 3
+priv const KEY_C: u32 = 99
+priv const KEY_J: u32 = 106
+priv const KEY_K: u32 = 107
+priv const KEY_N: u32 = 110
+priv const KEY_P: u32 = 112
+
+@derive(Copy, Eq)
+pub enum PickerMsg {
+    Noop,
+}
+
+@derive(Copy, Eq, Show)
+pub enum PickerIntent {
+    Cancel,
+    Select,
+    ClearQuery,
+    MoveUp,
+    MoveDown,
+    Backspace,
+    InsertChar { ch: std.text.Char },
+}
+
+pub struct PickerState {
+    pub projects: Vec<Project>,
+    pub filtered: Vec<Project>,
+    pub query: str,
+    pub cursor: u64,
+    pub selected: Option<Project>,
+    pub icons: Icons,
+}
+
+@derive(Copy)
+priv struct Layout {
+    is_small: bool,
+    content_width: u16,
+    max_list_height: u64,
+}
+
+pub fn picker_state(projects: [Project], icons: Icons) -> PickerState {
+    PickerState {
+        projects: [p.clone() for p in projects],
+        filtered: [p.clone() for p in projects],
+        query: "",
+        cursor: 0,
+        selected: .None,
+        icons: icons.clone(),
+    }
+}
+
+pub fn visible_range(item_count: u64, visible_count: u64, cursor: u64) -> (u64, u64) {
+    if item_count == 0 || visible_count == 0 {
+        return (0, 0)
+    }
+
+    let start: u64 = if cursor >= visible_count {
+        cursor - visible_count + 1
+    } else {
+        0
+    }
+
+    let end: u64 = start + visible_count
+    if end > item_count {
+        end = item_count
+        start = if end > visible_count { end - visible_count } else { 0 }
+    }
+
+    (start, end)
+}
+
+priv fn max_line_width(projs: [Project]) -> u16 {
+    let max_w: u64 = 0
+    for p in projs {
+        let safe_name = terminal.sanitize(p.name)
+        let safe_path = terminal.sanitize(p.path)
+        let line_len = LINE_WIDTH_BASE + std.text.char_count(safe_name) + std.text.char_count(safe_path)
+        max_w = std.num.max(max_w, line_len)
+    }
+    std.num.min(max_w + LINE_PADDING, 65535u64).to_u16()
+}
+
+priv fn max_name_len(projs: [Project]) -> u64 {
+    let max_n: u64 = 0
+    for p in projs {
+        let safe_name = terminal.sanitize(p.name)
+        max_n = std.num.max(max_n, std.text.char_count(safe_name))
+    }
+    max_n
+}
+
+priv fn calculate_layout(width: u16, height: u16, max_line_w: u16) -> Layout {
+    let is_small = width < SMALL_WIDTH_THRESHOLD || height < SMALL_HEIGHT_THRESHOLD
+
+    let content_width: u16 = if is_small {
+        if width > 2 { width - 2 } else { 1 }
+    } else {
+        let cap = if width > BOX_PADDING { width - BOX_PADDING } else { 1 }
+        std.num.min(std.num.max(max_line_w, MIN_CONTENT_WIDTH), cap)
+    }
+
+    let avail_h: u64 = if height > LIST_PADDING_LINES {
+        (height - LIST_PADDING_LINES).to_u64()
+    } else {
+        0
+    }
+    let max_list_height = std.num.max(avail_h, MIN_LIST_HEIGHT)
+
+    Layout { is_small, content_width, max_list_height }
+}
+
+priv fn pad_name(name: str, target_chars: u64) -> str {
+    let cur = std.text.char_count(name)
+    if cur >= target_chars {
+        return name.clone()
+    }
+    let pad = target_chars - cur
+    let out = name.clone()
+    for _ in 0..pad {
+        out.push(" ")
+    }
+    out
+}
+
+priv fn color_blue() -> tui.Color { tui.Color.ansi(4) }
+priv fn color_gray() -> tui.Color { tui.Color.ansi(8) }
+priv fn color_white() -> tui.Color { tui.Color.ansi(15) }
+
+priv fn draw_content(s: PickerState, l: Layout, fixed_height: u64, mut v: tui.View<PickerMsg>) {
+    let white = color_white()
+    let gray = color_gray()
+    let blue = color_blue()
+
+    v.row(tui.Box { width: .Fill, justify: .SpaceBetween }) { mut v =>
+        v.rich() { mut v =>
+            v.span("Projects", .{ foreground: white, bold: true })
+            v.span(" (${s.filtered.len()}/${s.projects.len()})", .{ foreground: gray })
+        }
+        v.text("esc", .{ foreground: gray })
+    }
+    v.text("")
+
+    v.text_untrusted("> ${s.query}_", .{ foreground: white })
+    v.text("")
+
+    let rendered_lines: u64 = 0
+    if s.filtered.is_empty() {
+        v.text("No matches", .{ foreground: gray })
+        rendered_lines = 1
+    } else {
+        let list_height = if fixed_height > 0 { fixed_height } else { l.max_list_height }
+        let visible_count = std.num.min(s.filtered.len(), list_height)
+        let (start, end) = visible_range(s.filtered.len(), visible_count, s.cursor)
+        let max_n = max_name_len(s.filtered.view_of())
+
+        for i in start..end {
+            let p = s.filtered[i]
+            let safe_name = terminal.sanitize(p.name)
+            let safe_path = terminal.sanitize(p.path)
+            let padded = pad_name(safe_name, max_n)
+            if i == s.cursor {
+                v.text_untrusted("${s.icons.dir}  ${padded} (${safe_path})", .{ foreground: blue, bold: true })
+            } else {
+                v.rich() { mut v =>
+                    v.span("${s.icons.dir}  ${padded} ", .{ foreground: white })
+                    v.span("(${safe_path})", .{ foreground: gray })
+                }
+            }
+        }
+        rendered_lines = end - start
+    }
+
+    if fixed_height > rendered_lines {
+        for _ in 0..(fixed_height - rendered_lines) {
+            v.text("")
+        }
+    }
+
+    v.text("")
+    v.row(tui.Box { width: .Fill, justify: .End }) { mut v =>
+        v.rich() { mut v =>
+            v.span("next ", .{ foreground: white })
+            v.span("ctrl+n", .{ foreground: gray })
+            v.span(" prev ", .{ foreground: white })
+            v.span("ctrl+p", .{ foreground: gray })
+            v.span(" select ", .{ foreground: white })
+            v.span("enter", .{ foreground: gray })
+        }
+    }
+}
+
+pub fn draw_picker(s: PickerState, mut v: tui.View<PickerMsg>) {
+    if v.cols == 0 || v.rows == 0 {
+        return
+    }
+
+    let l = calculate_layout(v.cols, v.rows, max_line_width(s.projects.view_of()))
+
+    if l.is_small {
+        v.col(tui.Box {
+            width: .Fill,
+            height: .Fill,
+            padding: tui.Insets { top: 1, right: 1, bottom: 0, left: 1 },
+        }) { mut v =>
+            draw_content(s, l, 0, mut v)
+        }
+    } else {
+        let clamped = std.num.clamp(s.projects.len(), MIN_FIXED_LIST_HEIGHT, MAX_BOXED_LIST_HEIGHT)
+        let fixed_height = std.num.min(clamped, l.max_list_height)
+
+        v.col(tui.Box {
+            width: .Fill,
+            height: .Fill,
+            align: .Center,
+            justify: .Center,
+        }) { mut v =>
+            v.col(tui.Box {
+                width: .Fixed { cells: l.content_width },
+                border: .Rounded,
+                border_color: color_blue(),
+                padding: tui.Insets { top: 1, right: 2, bottom: 1, left: 2 },
+            }) { mut v =>
+                draw_content(s, l, fixed_height, mut v)
+            }
+        }
+    }
+}
+
+priv fn is_ctrl(mods: u8) -> bool {
+    (mods & terminal.MOD_CTRL) != 0
+}
+
+priv fn is_ctrl_letter(code: u32, mods: u8, lower: u32) -> bool {
+    is_ctrl(mods) && (code == lower || code == lower - 32)
+}
+
+priv fn is_printable_scalar(code: u32, mods: u8) -> bool {
+    let non_shift = mods & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER)
+    if non_shift != 0 {
+        return false
+    }
+    if code < 32 || code >= 0x110000 {
+        return false
+    }
+    if code >= 0xD800 && code <= 0xDFFF {
+        return false
+    }
+    if code >= 0xE000 && code <= 0xF8FF {
+        return false
+    }
+    true
+}
+
+/// Pure key-event decoder: maps a raw terminal event to a domain `PickerIntent`.
+pub fn decode_key(ev: terminal.Event) -> Option<PickerIntent> {
+    let terminal.Event.Key { code, mods, kind, .. } = ev else {
+        return .None
+    }
+    if kind == terminal.KEY_RELEASE {
+        return .None
+    }
+
+    if code == terminal.KEY_ESCAPE {
+        return .Some(.Cancel)
+    }
+    if code == terminal.KEY_ENTER {
+        return .Some(.Select)
+    }
+    if code == CTRL_C_RAW || is_ctrl_letter(code, mods, KEY_C) {
+        return .Some(.ClearQuery)
+    }
+    if code == terminal.KEY_UP || is_ctrl_letter(code, mods, KEY_P) || is_ctrl_letter(code, mods, KEY_K) {
+        return .Some(.MoveUp)
+    }
+    if code == terminal.KEY_DOWN || is_ctrl_letter(code, mods, KEY_N) || is_ctrl_letter(code, mods, KEY_J) {
+        return .Some(.MoveDown)
+    }
+    if code == terminal.KEY_BACKSPACE {
+        return .Some(.Backspace)
+    }
+    if is_printable_scalar(code, mods) {
+        if std.text.Char.check(code) is .Some(ch) {
+            return .Some(.InsertChar { ch })
+        }
+    }
+    .None
+}
+
+priv fn with_query(move s: PickerState, move next_query: str) -> PickerState {
+    let next_filtered = filter(s.projects.view_of(), next_query)
+    PickerState {
+        filtered: move next_filtered,
+        query: move next_query,
+        cursor: 0,
+        ..move s
+    }
+}
+
+/// Pure state transition: applies one `PickerIntent` and returns the next `(PickerState, tui.Action)`.
+pub fn step_picker(move s: PickerState, intent: PickerIntent) -> (PickerState, tui.Action) {
+    match intent {
+        .Cancel => (
+            PickerState { selected: .None, ..move s },
+            .Quit,
+        ),
+        .Select => {
+            let chosen: Option<Project> = if !s.filtered.is_empty() && s.cursor < s.filtered.len() {
+                .Some(s.filtered[s.cursor].clone())
+            } else {
+                .None
+            }
+            (PickerState { selected: chosen, ..move s }, .Quit)
+        },
+        .ClearQuery => {
+            if s.query.is_empty() {
+                (move s, .Redraw)
+            } else {
+                (with_query(move s, ""), .Redraw)
+            }
+        },
+        .MoveUp => {
+            let next_cursor = if s.cursor > 0 { s.cursor - 1 } else { 0 }
+            (PickerState { cursor: next_cursor, ..move s }, .Redraw)
+        },
+        .MoveDown => {
+            let next_cursor = if !s.filtered.is_empty() && s.cursor + 1 < s.filtered.len() {
+                s.cursor + 1
+            } else {
+                s.cursor
+            }
+            (PickerState { cursor: next_cursor, ..move s }, .Redraw)
+        },
+        .Backspace => {
+            if s.query.is_empty() {
+                (move s, .Redraw)
+            } else {
+                let new_end = s.query.floor_char_boundary(s.query.len() - 1)
+                let trimmed = s.query[0..new_end].clone()
+                (with_query(move s, move trimmed), .Redraw)
+            }
+        },
+        .InsertChar { ch } => {
+            let next_query = s.query.clone()
+            std.text.push_char(mut next_query, ch)
+            (with_query(move s, move next_query), .Redraw)
+        },
+    }
+}
+
+pub fn handle_picker_key(move s: PickerState, ev: terminal.Event) -> (PickerState, tui.Action) {
+    match decode_key(ev) {
+        .Some(intent) => step_picker(move s, intent),
+        .None => (move s, .None),
+    }
+}

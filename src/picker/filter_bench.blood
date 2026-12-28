@@ -1,0 +1,60 @@
+namespace dev
+
+priv fn generate_projects(count: u64) -> Vec<Project> {
+    let out: Vec<Project> = Vec.with_capacity(count)
+    for i in 0..count {
+        let pad = if i < 10 {
+            "000"
+        } else if i < 100 {
+            "00"
+        } else if i < 1000 {
+            "0"
+        } else {
+            ""
+        }
+        let name = "project-${pad}${i}"
+        let path = "/repos/${name}"
+        out.push(Project { name, path })
+    }
+    out
+}
+
+pub fn bench_filter_1000_projects(mut b: std.perf.Bencher) -> u64 {
+    let all = generate_projects(1000)
+    let acc: u64 = 0
+    while b.step() {
+        let res = filter(all.view_of(), "proj-9")
+        acc = acc.wrapping_add(res.len())
+    }
+    acc
+}
+
+pub fn bench_filter_1000_projects_no_match(mut b: std.perf.Bencher) -> u64 {
+    let all = generate_projects(1000)
+    let acc: u64 = 0
+    while b.step() {
+        let res = filter(all.view_of(), "nonexistentquery")
+        acc = acc.wrapping_add(res.len())
+    }
+    acc
+}
+
+pub fn bench_filter_1000_projects_exact_match(mut b: std.perf.Bencher) -> u64 {
+    let all = generate_projects(1000)
+    let acc: u64 = 0
+    while b.step() {
+        let res = filter(all.view_of(), "project-0500")
+        acc = acc.wrapping_add(res.len())
+    }
+    acc
+}
+
+pub fn bench_filter_1000_projects_empty_query(mut b: std.perf.Bencher) -> u64 {
+    let all = generate_projects(1000)
+    let acc: u64 = 0
+    while b.step() {
+        let res = filter(all.view_of(), "")
+        acc = acc.wrapping_add(res.len())
+    }
+    acc
+}

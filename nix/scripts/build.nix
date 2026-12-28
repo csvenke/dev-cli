@@ -1,17 +1,20 @@
 {
   writeShellApplication,
-  go,
-  goreleaser,
+  blood,
+  clang,
+  git,
 }:
 
 writeShellApplication {
   name = "build";
   runtimeInputs = [
-    go
-    goreleaser
+    blood
+    clang
+    git
   ];
   text = ''
-    export GOFLAGS="-buildvcs=false"
-    goreleaser release --snapshot --clean
+    blood pkg fetch
+    mkdir -p dist
+    blood build dev.main -o dist/dev "$@"
   '';
 }
