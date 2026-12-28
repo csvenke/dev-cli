@@ -6,6 +6,11 @@ priv fn make_repo(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(std.path.join(path, ".git"))?
 }
 
+priv fn discover(args: [str]) -> Vec<Project> needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError } {
+    let resolved = resolve_paths(args)
+    discover_roots(resolved.view_of())?
+}
+
 test "discover finds git repos" {
     provide { TestDiscover } {
         make_repo("/home/user/project-a")?

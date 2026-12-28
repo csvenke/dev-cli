@@ -178,11 +178,6 @@ pub fn discover_roots(roots: [str]) -> Vec<Project> needs { std.sys.Fs, std.task
     merge_outcomes(outcomes.view_of())?
 }
 
-priv fn discover(args: [str]) -> Vec<Project> needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError } {
-    let resolved = resolve_paths(args)
-    discover_roots(resolved.view_of())?
-}
-
 pub service Discovery {
     fn discover(roots: [str]) -> Vec<Project> fails { Error }
 }

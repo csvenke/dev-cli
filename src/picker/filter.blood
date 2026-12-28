@@ -6,11 +6,6 @@ priv struct Scored {
     score: i64,
 }
 
-priv fn fuzzy_score(query: str, target: str) -> Option<i64> {
-    let m = fuzzy.Matcher.new(.Insensitive)
-    m.score_only(query, target)
-}
-
 priv fn score_project(mut m: fuzzy.Matcher, query: str, p: Project) -> Option<i64> {
     match (m.score_only(query, p.name), m.score_only(query, p.path)) {
         (.Some(a), .Some(b)) => .Some(if a >= b { a } else { b }),

@@ -15,6 +15,6 @@ writeShellApplication {
   text = ''
     blood pkg fetch
     blood check
-    blood lint
+    blood lint src/
   '';
 }

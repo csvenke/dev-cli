@@ -1,5 +1,10 @@
 namespace dev
 
+priv fn fuzzy_score(query: str, target: str) -> Option<i64> {
+    let m = fuzzy.Matcher.new(.Insensitive)
+    m.score_only(query, target)
+}
+
 priv fn pick_alpha(mut t: std.Tape, max_len: u64) -> str {
     let len = t.pick(max_len + 1)
     let b = std.bytes.Bytes.with_capacity(len)
