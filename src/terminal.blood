@@ -76,19 +76,18 @@ pub fn rename_command(mux: Multiplexer, name: str) -> Option<CommandSpec> {
     }
 }
 
-priv fn to_sys_command(spec: CommandSpec) -> std.sys.Command {
+priv fn to_sys_command(move spec: CommandSpec) -> std.sys.Command {
     let cmd = std.sys.command(spec.program)
-    for a in spec.args {
-        cmd.args.push(a.clone())
-    }
+    std.Vec.append_move(mut cmd.args, move spec.args)
     if !spec.cwd.is_empty() {
         std.sys.in_dir(mut cmd, spec.cwd)
     }
     cmd
 }
 
-priv fn run_interactive(spec: CommandSpec) needs { std.sys.Process } fails { TermError } {
-    let cmd = to_sys_command(spec)
+priv fn run_interactive(move spec: CommandSpec) needs { std.sys.Process } fails { TermError } {
+    let program = spec.program.clone()
+    let cmd = to_sys_command(move spec)
     let opts = std.sys.SpawnOptions {
         stdin: .Inherit,
         stdout: .Inherit,
@@ -97,16 +96,12 @@ priv fn run_interactive(spec: CommandSpec) needs { std.sys.Process } fails { Ter
         reset_sigpipe: true,
     }
 
-    let child = try { std.sys.spawn_io(cmd, opts)? } catch {
+    let status = try {
+        let child = std.sys.spawn_io(cmd, opts)?
+        child.wait()?
+    } catch {
         std.sys.IoError { kind, path } => fail .CommandFailed {
-            program: spec.program.clone(),
-            detail: "${kind} (${path})",
-        },
-    }
-
-    let status = try { child.wait()? } catch {
-        std.sys.IoError { kind, path } => fail .CommandFailed {
-            program: spec.program.clone(),
+            program,
             detail: "${kind} (${path})",
         },
     }
@@ -114,22 +109,22 @@ priv fn run_interactive(spec: CommandSpec) needs { std.sys.Process } fails { Ter
     match status {
         .Code { code: 0 } => (),
         .Code { code } => fail .CommandFailed {
-            program: spec.program.clone(),
+            program,
             detail: "exited with status ${code}",
         },
         .Signal { number } => fail .CommandFailed {
-            program: spec.program.clone(),
+            program,
             detail: "terminated by signal ${number}",
         },
         .Unknown => fail .CommandFailed {
-            program: spec.program.clone(),
+            program,
             detail: "unknown exit status",
         },
     }
 }
 
-priv fn run_quiet(spec: CommandSpec) needs { std.sys.Process } {
-    let outcome: Result<std.sys.Output, std.sys.IoError> = try std.sys.Process.run_status(to_sys_command(spec))
+priv fn run_quiet(move spec: CommandSpec) needs { std.sys.Process } {
+    let outcome: Result<std.sys.Output, std.sys.IoError> = try std.sys.Process.run_status(to_sys_command(move spec))
     match move outcome {
         .Ok(_) | .Err(_) => (),
     }
@@ -148,7 +143,7 @@ pub layer Terminal.Live: Terminal needs { std.sys.Env, std.sys.Process } {
 
     fn rename_tab(name: str) {
         if rename_command(detect_multiplexer(), name) is .Some(spec) {
-            run_quiet(spec)
+            run_quiet(move spec)
         }
     }
 }

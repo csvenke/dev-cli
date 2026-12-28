@@ -1,0 +1,148 @@
+namespace dev
+
+priv fn open_tty_host(cfg: tui.RunConfig) -> (terminal.Host, Option<std.os.Fd>) needs {
+    terminal.HostSys,
+    std.os.Libc,
+    std.os.ExitCleanup,
+} {
+    let opts = terminal.HostOptions {
+        mouse: false,
+        kitty: cfg.kitty,
+        probes: cfg.probes,
+        inline: 0,
+    }
+
+    if std.os.target() is .Windows || std.os.target() is .Wasm {
+        return (terminal.Host.open_options(opts), .None)
+    }
+
+    // Open /dev/tty on POSIX so stdout stays untouched for `dev -p` (`cd "$(dev -p)"`).
+    let tty_fd = try { std.os.open("/dev/tty", std.os.O_RDWR, 0)? } catch {
+        std.os.Errno { .. } => return (terminal.host_open_fds(0, 2, opts), .None),
+    }
+    let raw = tty_fd.borrow().raw_fd()
+    (terminal.host_open_fds(raw, raw, opts), .Some(move tty_fd))
+}
+
+priv fn close_tty_fd(move maybe_fd: Option<std.os.Fd>) needs { std.os.Libc } {
+    if move maybe_fd is .Some(fd) {
+        let outcome: Result<(), std.os.Errno> = try std.os.close(move fd)
+        match move outcome {
+            .Ok(_) | .Err(_) => (),
+        }
+    }
+}
+
+priv fn drive_picker_loop(
+    mut rt: tui.Runtime<PickerMsg>,
+    mut h: terminal.Host,
+    wake: terminal.WakeChannel,
+    move initial_state: PickerState,
+) -> (Option<Project>, bool) needs {
+    terminal.HostSys,
+    terminal.TermWakeCtlSys,
+    std.os.Libc,
+    std.os.ExitCleanup,
+} {
+    let state = move initial_state
+    let scratch: [u8; 4096] = [0; 4096]
+    let events: Vec<terminal.Event> = Vec.with_capacity(64)
+
+    while h.is_tty() {
+        if rt.modes.want != 0 && !h.apply(mut rt.modes) {
+            return (.None, true)
+        }
+
+        if rt.is_dirty() {
+            let _ = rt.render(h.now()) { mut v => draw_picker(state, mut v) }
+            if !rt.flush(mut h) {
+                return (.None, true)
+            }
+        }
+
+        let deadline = rt.keys.wait_deadline(0)
+        rt.compact_rx()
+        if rt.poll_host(mut h, wake, deadline, mut scratch) < 0 {
+            return (.None, true)
+        }
+
+        events.clear()
+        rt.step_bytes(b"", h.now(), mut events)
+        h.sync_input_deadline(rt.keys.deadline)
+
+        for ev in events {
+            let _ = rt.route_event(ev)
+            let (next_state, act) = handle_picker_key(move state, ev)
+            state = move next_state
+            match act {
+                .Quit => return (move state.selected, false),
+                .Redraw => rt.mark_dirty(),
+                .None => (),
+            }
+        }
+    }
+
+    (move state.selected, false)
+}
+
+pub fn run_picker(
+    projects: [Project],
+    icons: Icons,
+) -> Option<Project> needs {
+    terminal.HostSys,
+    terminal.TermWakeCtlSys,
+    std.os.Libc,
+    std.os.ExitCleanup,
+    std.sys.Env,
+} fails { Error } {
+    let cfg = tui.RunConfig {
+        alt_screen: true,
+        mouse: false,
+        title: "",
+    }
+    let rt = tui.Runtime.new<PickerMsg>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), cfg)
+    // Leave surface colors at Color.default() so the terminal's own (or transparent) background shows through.
+    rt.set_theme(tui.Theme {})
+
+    let wake = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wake)
+    if !wake.is_open() {
+        fail .Io { detail: "tui: failed to open wake channel" }
+    }
+
+    let (h, tty_fd) = open_tty_host(cfg)
+    defer close_tty_fd(move tty_fd)
+    if !h.is_tty() {
+        let _ = terminal.Host.close(move h)
+        fail .Io { detail: "tui: failed to open terminal" }
+    }
+
+    let ws = h.size()
+    if ws.ws_col > 0 && ws.ws_row > 0 {
+        rt.resize(ws.ws_col, ws.ws_row)
+        rt.note_host_size(ws)
+    }
+
+    let (selected, failed) = drive_picker_loop(mut rt, mut h, wake, picker_state(projects, icons))
+    let close_rc = terminal.Host.close(move h)
+    if failed || close_rc != 0 {
+        fail .Io { detail: "tui: terminal i/o failed" }
+    }
+    selected
+}
+
+pub service Picker {
+    fn pick(projects: [Project], icons: Icons) -> Option<Project> fails { Error }
+}
+
+pub layer Picker.Live: Picker needs {
+    terminal.HostSys,
+    terminal.TermWakeCtlSys,
+    std.os.Libc,
+    std.os.ExitCleanup,
+    std.sys.Env,
+} {
+    fn pick(projects: [Project], icons: Icons) -> Option<Project> fails { Error } {
+        run_picker(projects, icons)?
+    }
+}

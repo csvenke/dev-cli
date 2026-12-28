@@ -14,12 +14,11 @@ let
       ../package.blood
       ../package.lock
       ../src/main.blood
-      ../src/app.blood
       ../src/discover.blood
-      ../src/filter.blood
       ../src/terminal.blood
-      ../src/tui/model.blood
-      ../src/tui/run.blood
+      ../src/picker/filter.blood
+      ../src/picker/model.blood
+      ../src/picker/run.blood
     ];
   };
 in

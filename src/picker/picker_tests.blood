@@ -147,3 +147,17 @@ test "visible_range scrolls window with cursor" {
     assert visible_range(10, 5, 5) == (1, 6)
     assert visible_range(10, 5, 9) == (5, 10)
 }
+
+test "draw_picker sanitizes escape sequences in project names and paths" {
+    let ps = [
+        Project { name: "bad\x1b[31mname", path: "/repos/bad\x1b[31mname" },
+        Project { name: "ok", path: "/repos/ok" },
+    ]
+    let state = picker_state(ps, Icons { dir: "D", term: "T" })
+    let app = tui.TestApp.new<PickerMsg>(100u16, 20u16)
+    app.draw { mut v => draw_picker(state, mut v) }
+
+    assert app.contains("badname")
+    assert app.contains("/repos/badname")
+    assert !app.contains("[31m")
+}

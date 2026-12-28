@@ -52,6 +52,12 @@ priv fn split_fields(s: str) -> Vec<str> {
     out
 }
 
+priv fn record_err(mut first_err: Option<std.sys.IoError>, move err: std.sys.IoError) {
+    if first_err is .None {
+        first_err = .Some(move err)
+    }
+}
+
 priv fn merge_outcomes(outcomes: [WalkOutcome]) -> Vec<Project> fails { std.sys.IoError } {
     let seen: Set<str> = Set.new()
     let result: Vec<Project> = []
@@ -60,7 +66,7 @@ priv fn merge_outcomes(outcomes: [WalkOutcome]) -> Vec<Project> fails { std.sys.
     for outcome in outcomes {
         if first_err is .None {
             if outcome.err is .Some(err) {
-                first_err = .Some(err.clone())
+                record_err(mut first_err, err.clone())
             }
         }
         for p in outcome.projects {
@@ -109,19 +115,13 @@ priv fn expand_paths(search_paths: [str]) -> Vec<str> needs { std.sys.Fs } fails
     let first_err: Option<std.sys.IoError> = .None
 
     for sp in search_paths {
-        let entries_res: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try std.sys.Fs.list(sp)
-        match move entries_res {
-            .Ok(entries) => {
-                for child in child_dirs(sp, entries.view_of()) {
-                    expanded.push(child.clone())
-                }
-            },
-            .Err(err) => {
-                if first_err is .None {
-                    first_err = .Some(err)
-                }
+        let entries = try { std.sys.Fs.list(sp)? } catch {
+            err => {
+                record_err(mut first_err, move err)
+                continue
             },
         }
+        std.Vec.append_move(mut expanded, child_dirs(sp, entries.view_of()))
     }
 
     if expanded.is_empty() {
@@ -143,13 +143,9 @@ priv fn walk_recursive(
         return
     }
 
-    let entries_res: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try std.sys.Fs.list(dir)
-    let entries = match move entries_res {
-        .Ok(list) => list,
-        .Err(err) => {
-            if first_err is .None {
-                first_err = .Some(err)
-            }
+    let entries = try { std.sys.Fs.list(dir)? } catch {
+        err => {
+            record_err(mut first_err, move err)
             return
         },
     }

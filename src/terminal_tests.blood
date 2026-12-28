@@ -1,0 +1,64 @@
+namespace dev
+
+test "detect_multiplexer recognizes Zellij, Tmux, and Default" {
+    let zellij_env = std.sys.EnvMap.from([("ZELLIJ", "0"), ("TMUX", "/tmp/tmux")])?
+    provide { std.sys.Env.Fixed(move zellij_env) } {
+        assert detect_multiplexer() == .Zellij
+    }
+
+    let tmux_env = std.sys.EnvMap.from([("TMUX", "/tmp/tmux")])?
+    provide { std.sys.Env.Fixed(move tmux_env) } {
+        assert detect_multiplexer() == .Tmux
+    }
+
+    provide { std.sys.Env.Empty } {
+        assert detect_multiplexer() == .Default
+    }
+}
+
+test "editor_from_env checks EDITOR then VISUAL then fails" {
+    let both = std.sys.EnvMap.from([("EDITOR", "nvim"), ("VISUAL", "code")])?
+    provide { std.sys.Env.Fixed(move both) } {
+        assert editor_from_env()? == "nvim"
+    }
+
+    let visual_only = std.sys.EnvMap.from([("VISUAL", "hx")])?
+    provide { std.sys.Env.Fixed(move visual_only) } {
+        assert editor_from_env()? == "hx"
+    }
+
+    provide { std.sys.Env.Empty } {
+        let res = try editor_from_env()
+        assert res == .Err(.NoEditor)
+    }
+}
+
+test "editor_command and rename_command match expected specs" {
+    assert editor_command(.Zellij, "nvim", "/repos/demo") == CommandSpec {
+        program: "zellij",
+        cwd: "",
+        args: ["run", "--cwd", "/repos/demo", "-c", "-i", "--", "nvim"],
+    }
+    assert editor_command(.Tmux, "nvim", "/repos/demo") == CommandSpec {
+        program: "tmux",
+        cwd: "",
+        args: ["respawn-pane", "-k", "-c", "/repos/demo", "nvim"],
+    }
+    assert editor_command(.Default, "nvim", "/repos/demo") == CommandSpec {
+        program: "nvim",
+        cwd: "/repos/demo",
+        args: ["."],
+    }
+
+    assert rename_command(.Zellij, "T demo") == .Some(CommandSpec {
+        program: "zellij",
+        cwd: "",
+        args: ["action", "rename-tab", "T demo"],
+    })
+    assert rename_command(.Tmux, "T demo") == .Some(CommandSpec {
+        program: "tmux",
+        cwd: "",
+        args: ["rename-window", "T demo"],
+    })
+    assert rename_command(.Default, "T demo").is_none()
+}

@@ -2,6 +2,26 @@ namespace dev
 
 priv const VERSION: str = "0.1.0"
 
+@derive(Copy, Eq)
+pub struct Options {
+    pub print_path: bool = false,
+    pub no_update_title: bool = false,
+}
+
+@derive(Eq, Show)
+pub struct Icons {
+    pub dir: str = "",
+    pub term: str = "",
+}
+
+@derive(Eq, Show)
+pub enum Error {
+    Io { detail: str },
+    NoProjects,
+    Cancelled,
+    Term { err: TermError },
+}
+
 @derive(cli.Command)
 priv struct Cli {
     @cli.Command(short: "v", help: "print version")
@@ -30,64 +50,95 @@ priv fn format_error(err: Error) -> str {
     }
 }
 
+pub fn run(roots: [str], options: Options, icons: Icons) -> str needs {
+    Discovery,
+    Picker,
+    Terminal,
+} fails { Error } {
+    let found = Discovery.discover(roots)?
+    if found.is_empty() {
+        fail .NoProjects
+    }
+
+    let .Some(selected) = Picker.pick(found.view_of(), icons)? else {
+        fail .Cancelled
+    }
+
+    // Child processes receive `selected.path` explicitly (--cwd / -c / in_dir),
+    // avoiding process-wide chdir and Go's relative-path double-join edge case.
+    if options.print_path {
+        return selected.path
+    }
+
+    if !options.no_update_title {
+        Terminal.rename_tab("${icons.term} ${selected.name}")
+    }
+
+    try { Terminal.open_editor(selected.path)? } catch {
+        err => fail .Term { err },
+    }
+
+    ""
+}
+
+priv fn write_line(s: str) -> u8 needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out("${s}\n")?
+        0u8
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("${e}")
+            1u8
+        },
+    }
+}
+
+priv fn run_cli(args: [str]) -> u8 needs {
+    std.sys.Stdio,
+    std.sys.Env,
+    Discovery,
+    Picker,
+    Terminal,
+} {
+    let c = try { cli.parse_spec<Cli>(dev_spec(), args)? } catch {
+        u => return cli.report(move u),
+    }
+
+    if c.version {
+        return write_line(VERSION)
+    }
+
+    let roots = resolve_paths(c.paths.view_of())
+    let options = Options {
+        print_path: c.print_path,
+        no_update_title: c.no_update_title,
+    }
+    let out = try { run(roots.view_of(), options, Icons {})? } catch {
+        err => {
+            std.sys.Stdio.eprintln(format_error(err))
+            return 1u8
+        },
+    }
+
+    if out.is_empty() {
+        return 0u8
+    }
+    write_line(out)
+}
+
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide {
+        std.sys.Host,
+        std.tasks.PoolTasks,
+        std.os.Libc,
+        std.os.ExitCleanup,
+        terminal.HostSys,
+        terminal.TermWakeCtlSys,
+        Discovery.Live,
+        Terminal.Live,
+        Picker.Live,
+    } {
         let raw_args = std.os.args()
-        let parsed: Result<Cli, cli.Usage> = try cli.parse_spec<Cli>(dev_spec(), raw_args.view_of())
-        let c = match move parsed {
-            .Ok(v) => v,
-            .Err(u) => return cli.report(move u),
-        }
-
-        if c.version {
-            try {
-                std.sys.Stdio.write_out("${VERSION}\n")?
-            } catch {
-                e => {
-                    std.sys.Stdio.eprintln("${e}")
-                    return 1u8
-                },
-            }
-            return 0u8
-        }
-
-        let roots = resolve_paths(c.paths.view_of())
-        let options = Options {
-            print_path: c.print_path,
-            no_update_title: c.no_update_title,
-        }
-        let icons = Icons {}
-
-        let res: Result<str, Error> = provide {
-            std.tasks.PoolTasks,
-            std.os.Libc,
-            std.os.ExitCleanup,
-            terminal.HostSys,
-            terminal.TermWakeCtlSys,
-            Discovery.Live,
-            Terminal.Live,
-            Picker.Live,
-        } {
-            try run(roots.view_of(), options, icons)
-        }
-        match move res {
-            .Ok(out) => {
-                if !out.is_empty() {
-                    try {
-                        std.sys.Stdio.write_out("${out}\n")?
-                    } catch {
-                        e => {
-                            std.sys.Stdio.eprintln("${e}")
-                            return 1u8
-                        },
-                    }
-                }
-                0u8
-            },
-            .Err(err) => {
-                std.sys.Stdio.eprintln(format_error(err))
-                1u8
-            },
-        }
+        run_cli(raw_args.view_of())
     }
 }
